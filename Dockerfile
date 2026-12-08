@@ -53,7 +53,7 @@ ARG WITH_FORECAST=false
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PORT=8000 \
+    PORT=10000 \
     ROLE=all \
     WORKER_HEAVY=false \
     WITH_FORECAST=${WITH_FORECAST} \
@@ -85,10 +85,6 @@ ENV PYTHONUNBUFFERED=1 \
 
 RUN mkdir -p delivery/logs execution/logs data/store backtest/reports frontend/dist data/seed \
     && chmod +x start.sh start-react.sh start-stage2.sh start-worker.sh docker-entrypoint.sh 2>/dev/null || true
-
-# Bake seed candle CSVs into the image so the entrypoint can copy them into
-# an empty bind-mounted data/store on first boot (immediate /api/candles).
-COPY backend/data/store/ data/seed/
 
 # Do NOT switch to a non-root USER here. Compose bind-mounts
 # (delivery/logs, data/store, …) often land as root-owned on the host; a

@@ -23,8 +23,6 @@ services:
     dockerContext: .
     healthCheckPath: /api/health
     envVars:
-      - key: PORT
-        value: "8000"
       - key: DATA_SOURCE
         value: yfinance
       - key: PAIRS
