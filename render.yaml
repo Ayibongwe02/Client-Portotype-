@@ -1,0 +1,73 @@
+# Render Blueprint — Ma-yi Sentinel PROTOTYPE (free tier)
+# https://render.com/docs/blueprint-spec
+#
+# Optimized for Render FREE plan presentation / investor demo.
+# - No persistent disk (ephemeral OK for demo)
+# - Light resource usage (WORKER_HEAVY=false, fewer pairs, longer scan interval)
+# - Seed data baked into image so cold start shows charts/signals immediately
+#
+# Deploy: connect this repo in Render → New → Blueprint
+# Or create a Web Service from the Dockerfile and paste the env vars below.
+#
+# Free plan notes:
+# - Service sleeps after ~15 min inactivity (wakes on first request, ~30-60s)
+# - 512 MB RAM limit — keep ML retrain / heavy scans off
+# - No persistent disk on free; data resets on redeploy (fine for prototype)
+
+services:
+  - type: web
+    name: mayi-sentinel-proto
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: DATA_SOURCE
+        value: yfinance
+      - key: PAIRS
+        value: "EURUSD=X,GBPUSD=X,^STOXX50E"
+      - key: TIMEFRAMES
+        value: "1h,4h"
+      - key: AUTO_SCAN_ENABLED
+        value: "true"
+      - key: AUTO_SCAN_INTERVAL_SEC
+        value: "900"          # 15 min — light on free tier
+      - key: AUTO_SCAN_MODE
+        value: replay
+      - key: AUTO_SCAN_TIMEFRAME
+        value: 1h
+      - key: AUTO_SCAN_PERIOD
+        value: 5d
+      - key: AUTO_SCAN_ON_START
+        value: "true"
+      - key: MONITOR_INTERVAL_SEC
+        value: "600"
+      - key: ROLE
+        value: "all"
+      - key: WORKER_HEAVY
+        value: "false"
+      - key: EXECUTE_ENABLED
+        value: "false"
+      - key: EXEC_KILL_SWITCH
+        value: "false"
+      - key: ML_AUTO_RETRAIN
+        value: "false"        # disable retrain on free RAM
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      # Optional secrets — set in Render dashboard if you want live alerts
+      - key: TWELVE_DATA_API_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: OANDA_API_KEY
+        sync: false
+      - key: OANDA_ACCOUNT_ID
+        sync: false
+      - key: OANDA_ENV
+        value: practice
+    # No disk: free plan uses ephemeral filesystem. Seed CSVs are baked into the image.

@@ -1,0 +1,206 @@
+# Ma-yi Sentinel — Docker Compose
+# Build & run from this directory (backend/):
+#
+#   # Split (default): API + worker — recommended
+#   docker compose up --build -d
+#   open http://localhost:8000
+#
+#   # Single container (dev / lean laptop):
+#   docker compose --profile all up --build -d
+#
+# Roles:
+#   api    — SPA + REST + /ws/tape (light; serves label-upload UI)
+#   worker — auto-scan, ML retrain, alert monitor, heavy jobs
+#   all    — one process (ROLE=all) for local/dev when you do not want a split
+#
+# Persistent volumes (do not remove between rebuilds):
+#   ./data/store  → candles, ML model.joblib, meta.json, imported_labels.jsonl
+#   ./delivery/logs → signals.jsonl, engine.log, pair_bias, live monitor state
+#
+# After code changes: docker compose up --build -d
+# Force ML retrain once up: curl -X POST http://localhost:8000/api/ml/retrain
+# Import journal labels:    Model Lab → Upload zip/csv/json  or
+#   curl -X POST -F file=@trades.zip 'http://localhost:8000/api/ml/import-labels?retrain=true'
+
+x-common-env: &common-env
+  DATA_SOURCE: ${DATA_SOURCE:-yfinance}
+  PAIRS: ${PAIRS:-EURUSD=X,GBPUSD=X,^STOXX50E,^DJI}
+  TIMEFRAMES: ${TIMEFRAMES:-1h,4h}
+  RUNNER_MODE: ${RUNNER_MODE:-replay}
+  AUTO_SCAN_ON_START: ${AUTO_SCAN_ON_START:-true}
+  AUTO_SCAN_ENABLED: ${AUTO_SCAN_ENABLED:-true}
+  AUTO_SCAN_INTERVAL_SEC: ${AUTO_SCAN_INTERVAL_SEC:-3600}
+  AUTO_SCAN_MODE: ${AUTO_SCAN_MODE:-replay}
+  AUTO_SCAN_TIMEFRAME: ${AUTO_SCAN_TIMEFRAME:-1h}
+  AUTO_SCAN_PERIOD: ${AUTO_SCAN_PERIOD:-5d}
+  AUTO_SCAN_PAIR: ${AUTO_SCAN_PAIR:-}
+  MONITOR_INTERVAL_SEC: ${MONITOR_INTERVAL_SEC:-300}
+  EXECUTE_ENABLED: ${EXECUTE_ENABLED:-false}
+  EXEC_KILL_SWITCH: ${EXEC_KILL_SWITCH:-false}
+  RISK_PER_TRADE: ${RISK_PER_TRADE:-0.01}
+  MAX_UNITS: ${MAX_UNITS:-1000}
+  EXEC_MIN_SCORE: ${EXEC_MIN_SCORE:-50}
+  MAX_OPEN_POSITIONS: ${MAX_OPEN_POSITIONS:-2}
+  MAX_DAILY_TRADES: ${MAX_DAILY_TRADES:-5}
+  DEFAULT_EQUITY: ${DEFAULT_EQUITY:-10000}
+  OANDA_ENV: ${OANDA_ENV:-practice}
+  SENTIMENT_WEIGHT: ${SENTIMENT_WEIGHT:-0.2}
+  COT_WEIGHT: ${COT_WEIGHT:-0.15}
+  COT_DIVERGENCE_BONUS: ${COT_DIVERGENCE_BONUS:-0.2}
+  # --- ML (stale recovery + forecast-resolved + import pool) ---
+  ML_AUTO_RETRAIN: ${ML_AUTO_RETRAIN:-true}
+  ML_MIN_SAMPLES: ${ML_MIN_SAMPLES:-8}
+  ML_MIN_NEW_LABELS: ${ML_MIN_NEW_LABELS:-2}
+  ML_RETRAIN_COOLDOWN_SEC: ${ML_RETRAIN_COOLDOWN_SEC:-60}
+  ML_RETRAIN_INTERVAL_SEC: ${ML_RETRAIN_INTERVAL_SEC:-300}
+  ML_OVERFIT_GAP: ${ML_OVERFIT_GAP:-0.22}
+  ML_LIVE_LABEL_WEIGHT: ${ML_LIVE_LABEL_WEIGHT:-3.0}
+  ML_FACTORY_LABEL_WEIGHT: ${ML_FACTORY_LABEL_WEIGHT:-1.0}
+  ML_STALE_HOURS: ${ML_STALE_HOURS:-48}
+  ML_BOOTSTRAP_FLOOR: ${ML_BOOTSTRAP_FLOOR:-3200}
+  ML_BOOTSTRAP_CAP: ${ML_BOOTSTRAP_CAP:-3200}
+  ML_BOOTSTRAP_MAX_RATIO: ${ML_BOOTSTRAP_MAX_RATIO:-4.0}
+  FORECAST_ENABLED: ${FORECAST_ENABLED:-true}
+  FORECAST_MODEL_ID: ${FORECAST_MODEL_ID:-amazon/chronos-bolt-small}
+  FORECAST_HORIZON: ${FORECAST_HORIZON:-12}
+  FORECAST_THREADS: ${FORECAST_THREADS:-2}
+  TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+  TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+  OANDA_API_KEY: ${OANDA_API_KEY:-}
+  OANDA_ACCOUNT_ID: ${OANDA_ACCOUNT_ID:-}
+  TWELVE_DATA_API_KEY: ${TWELVE_DATA_API_KEY:-}
+  ALERT_TICK_SEC: ${ALERT_TICK_SEC:-15}
+  ALERT_ARM_ATR: ${ALERT_ARM_ATR:-0.75}
+  ALERT_REARM_ATR: ${ALERT_REARM_ATR:-1.0}
+  ALERT_ENTER_CHASE_ATR: ${ALERT_ENTER_CHASE_ATR:-0.25}
+  ALERT_FEED_MAX_AGE_SEC: ${ALERT_FEED_MAX_AGE_SEC:-120}
+  ALERT_COOLDOWN_SEC: ${ALERT_COOLDOWN_SEC:-300}
+  PRICE_FEED: ${PRICE_FEED:-live}
+
+# Shared bind mounts — ML model + imported_labels live under data/store/ml/
+x-app-volumes: &app-volumes
+  - ./delivery/logs:/app/delivery/logs
+  - ./execution/logs:/app/execution/logs
+  - ./backtest/reports:/app/backtest/reports
+  - ./data/store:/app/data/store
+
+services:
+  api:
+    image: mayi-sentinel:api
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        WITH_FORECAST: "${WITH_FORECAST:-true}"
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      <<: *common-env
+      PORT: "8000"
+      ROLE: api
+      WORKER_HEAVY: "false"
+      OMP_NUM_THREADS: "1"
+    volumes: *app-volumes
+    mem_limit: ${API_MEM_LIMIT:-1536m}
+    cpus: ${API_CPUS:-2}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    init: true
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  worker:
+    image: mayi-sentinel:worker
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        WITH_FORECAST: "${WITH_FORECAST:-true}"
+    command: ["bash", "start-worker.sh"]
+    environment:
+      <<: *common-env
+      ROLE: worker
+      WORKER_HEAVY: "true"
+      OMP_NUM_THREADS: "${WORKER_OMP_THREADS:-6}"
+      HEAVY_JOB_CONCURRENCY: "${HEAVY_JOB_CONCURRENCY:-1}"
+    volumes: *app-volumes
+    mem_limit: ${WORKER_MEM_LIMIT:-2200m}
+    cpus: ${WORKER_CPUS:-4}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    init: true
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"from pathlib import Path; import time; p=Path('data/store/worker.heartbeat'); exit(0 if p.exists() and time.time()-p.stat().st_mtime < 90 else 1)\"",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 50s
+    depends_on:
+      api:
+        condition: service_started
+
+  # Single-process stack for local development (no separate worker).
+  #   docker compose --profile all up --build -d
+  # Do not run together with the default api+worker services.
+  all:
+    profiles: ["all"]
+    image: mayi-sentinel:all
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        WITH_FORECAST: "${WITH_FORECAST:-true}"
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      <<: *common-env
+      PORT: "8000"
+      ROLE: all
+      WORKER_HEAVY: "true"
+      OMP_NUM_THREADS: "${WORKER_OMP_THREADS:-4}"
+    volumes: *app-volumes
+    mem_limit: ${ALL_MEM_LIMIT:-2500m}
+    cpus: ${ALL_CPUS:-4}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 25s
+    init: true
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+
+  streamlit:
+    profiles: ["streamlit"]
+    image: mayi-sentinel:api
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        WITH_FORECAST: "false"
+    command: ["./start.sh"]
+    ports:
+      - "8501:8501"
+    environment:
+      <<: *common-env
+      PORT: "8501"
+      ROLE: all
+      WORKER_HEAVY: "false"
+      FORECAST_ENABLED: "false"
+    volumes: *app-volumes
+    restart: unless-stopped
